@@ -20,7 +20,8 @@ class StagingStateMachine implements StagingStatusInterface, StateMachineInterfa
     use StagingStatusTrait;
     use StateMachineTrait;
 
-    protected array $validTransitions = [
+    /** @var array */
+    public $validTransitions = [
         self::STATUS_STAGED => [
             self::STATUS_PENDING_REVIEW,
             self::STATUS_MATCHED,
@@ -105,7 +106,9 @@ class StagingStateMachine implements StagingStatusInterface, StateMachineInterfa
         if (isset($this->validTransitions[$fromStatus])) {
             $this->validTransitions[$fromStatus] = array_filter(
                 $this->validTransitions[$fromStatus],
-                fn($s) => $s !== $toStatus
+                function ($s) use ($toStatus) {
+                    return $s !== $toStatus;
+                }
             );
         }
     }

@@ -15,24 +15,43 @@ namespace Ksfraser\Workflow\Entity;
  * means a single state change can branch into several side-effects
  * without duplicating the workflow definition.
  *
- * PHP 8.1 compatible.
+ * PHP 7.3 compatible.
  *
  * @package Ksfraser\Workflow\Entity
  * @since   2.0.0
  */
 class WorkflowLeg
 {
-    public ?int $id = null;
-    public ?int $definitionId = null;
-    public ?string $fromState = null;
-    public ?string $toState = null;
-    /** @var array|null Condition JSON decoded; null = always match */
-    public array $condition = [];
-    public bool $isActive = true;
-    public ?string $createdAt = null;
-    public ?string $updatedAt = null;
+    /** @var int|null */
+    public $id = null;
 
-    public function matches(array $entity, ?array $oldEntity = null): bool
+    /** @var int|null */
+    public $definitionId = null;
+
+    /** @var string|null */
+    public $fromState = null;
+
+    /** @var string|null */
+    public $toState = null;
+
+    /** @var array|null Condition JSON decoded; empty array = always match */
+    public $condition = array();
+
+    /** @var bool */
+    public $isActive = true;
+
+    /** @var string|null */
+    public $createdAt = null;
+
+    /** @var string|null */
+    public $updatedAt = null;
+
+    /**
+     * @param array $entity
+     * @param array|null $oldEntity
+     * @return bool
+     */
+    public function matches(array $entity, ?array $oldEntity = null)
     {
         if (!$this->isActive) {
             return false;
@@ -41,20 +60,20 @@ class WorkflowLeg
             return true;
         }
 
-        $op    = $this->condition['op'] ?? 'and';
-        $rules = $this->condition['rules'] ?? [];
+        $op    = isset($this->condition['op']) ? $this->condition['op'] : 'and';
+        $rules = isset($this->condition['rules']) ? $this->condition['rules'] : array();
 
         if (empty($rules)) {
             return true;
         }
 
-        $results = [];
+        $results = array();
         foreach ($rules as $rule) {
-            $field    = $rule['field'] ?? null;
-            $operator = $rule['operator'] ?? 'equals';
-            $value    = $rule['value'] ?? null;
-            $oldValue = $oldEntity[$field] ?? null;
-            $newValue = $entity[$field] ?? null;
+            $field    = isset($rule['field']) ? $rule['field'] : null;
+            $operator = isset($rule['operator']) ? $rule['operator'] : 'equals';
+            $value    = isset($rule['value']) ? $rule['value'] : null;
+            $oldValue = isset($oldEntity[$field]) ? $oldEntity[$field] : null;
+            $newValue = isset($entity[$field]) ? $entity[$field] : null;
 
             $results[] = self::evaluateOperator($operator, $newValue, $oldValue, $value);
         }
@@ -62,53 +81,84 @@ class WorkflowLeg
         return $op === 'or' ? in_array(true, $results, true) : !in_array(false, $results, true);
     }
 
-    private static function evaluateOperator(string $op, mixed $newValue, mixed $oldValue, mixed $ruleValue): bool
+    private static function evaluateOperator($op, $newValue, $oldValue, $ruleValue)
     {
-        return match ($op) {
-            'equals'       => $newValue == $ruleValue,
-            'not_equals'   => $newValue != $ruleValue,
-            'contains'     => is_string($newValue) && is_string($ruleValue) && strpos($newValue, $ruleValue) !== false,
-            'not_contains' => is_string($newValue) && is_string($ruleValue) && strpos($newValue, $ruleValue) === false,
-            'starts_with'  => is_string($newValue) && is_string($ruleValue) && str_starts_with($newValue, $ruleValue),
-            'ends_with'    => is_string($newValue) && is_string($ruleValue) && str_ends_with($newValue, $ruleValue),
-            'greater_than' => is_numeric($newValue) && is_numeric($ruleValue) && $newValue > $ruleValue,
-            'less_than'    => is_numeric($newValue) && is_numeric($ruleValue) && $newValue < $ruleValue,
-            'greater_eq'   => is_numeric($newValue) && is_numeric($ruleValue) && $newValue >= $ruleValue,
-            'less_eq'      => is_numeric($newValue) && is_numeric($ruleValue) && $newValue <= $ruleValue,
-            'is_empty'     => empty($newValue),
-            'is_not_empty' => !empty($newValue),
-            'changes'      => $newValue != $oldValue,
-            'changes_from' => $oldValue == $ruleValue && $newValue != $ruleValue,
-            'changes_to'   => $newValue == $ruleValue && $newValue != $oldValue,
-            default        => false,
-        };
+        switch ($op) {
+            case 'equals':
+                return $newValue == $ruleValue;
+            case 'not_equals':
+                return $newValue != $ruleValue;
+            case 'contains':
+                return is_string($newValue) && is_string($ruleValue)
+                    && strpos($newValue, $ruleValue) !== false;
+            case 'not_contains':
+                return is_string($newValue) && is_string($ruleValue)
+                    && strpos($newValue, $ruleValue) === false;
+            case 'starts_with':
+                return is_string($newValue) && is_string($ruleValue)
+                    && substr($newValue, 0, strlen($ruleValue)) === $ruleValue;
+            case 'ends_with':
+                return is_string($newValue) && is_string($ruleValue)
+                    && substr($newValue, -strlen($ruleValue)) === $ruleValue;
+            case 'greater_than':
+                return is_numeric($newValue) && is_numeric($ruleValue)
+                    && $newValue > $ruleValue;
+            case 'less_than':
+                return is_numeric($newValue) && is_numeric($ruleValue)
+                    && $newValue < $ruleValue;
+            case 'greater_eq':
+                return is_numeric($newValue) && is_numeric($ruleValue)
+                    && $newValue >= $ruleValue;
+            case 'less_eq':
+                return is_numeric($newValue) && is_numeric($ruleValue)
+                    && $newValue <= $ruleValue;
+            case 'is_empty':
+                return empty($newValue);
+            case 'is_not_empty':
+                return !empty($newValue);
+            case 'changes':
+                return $newValue != $oldValue;
+            case 'changes_from':
+                return $oldValue == $ruleValue && $newValue != $ruleValue;
+            case 'changes_to':
+                return $newValue == $ruleValue && $newValue != $oldValue;
+            default:
+                return false;
+        }
     }
 
+    /**
+     * @return array
+     */
     public function toArray(): array
     {
-        return [
-            'id'          => $this->id,
+        return array(
+            'id'           => $this->id,
             'definition_id' => $this->definitionId,
-            'from_state'  => $this->fromState,
+            'from_state'   => $this->fromState,
             'to_state'    => $this->toState,
             'condition'   => $this->condition,
             'is_active'   => $this->isActive,
             'created_at'  => $this->createdAt,
             'updated_at'  => $this->updatedAt,
-        ];
+        );
     }
 
+    /**
+     * @param array $data
+     * @return self
+     */
     public static function fromArray(array $data): self
     {
         $leg = new self();
-        $leg->id           = $data['id'] ?? null;
-        $leg->definitionId = $data['definition_id'] ?? null;
-        $leg->fromState    = $data['from_state'] ?? null;
-        $leg->toState      = $data['to_state'] ?? null;
-        $leg->condition    = $data['condition'] ?? [];
-        $leg->isActive     = $data['is_active'] ?? true;
-        $leg->createdAt    = $data['created_at'] ?? null;
-        $leg->updatedAt    = $data['updated_at'] ?? null;
+        $leg->id           = isset($data['id']) ? (int) $data['id'] : null;
+        $leg->definitionId = isset($data['definition_id']) ? (int) $data['definition_id'] : null;
+        $leg->fromState    = isset($data['from_state']) ? (string) $data['from_state'] : null;
+        $leg->toState      = isset($data['to_state']) ? (string) $data['to_state'] : null;
+        $leg->condition    = isset($data['condition']) ? (array) $data['condition'] : array();
+        $leg->isActive     = isset($data['is_active']) ? (bool) $data['is_active'] : true;
+        $leg->createdAt    = isset($data['created_at']) ? (string) $data['created_at'] : null;
+        $leg->updatedAt    = isset($data['updated_at']) ? (string) $data['updated_at'] : null;
         return $leg;
     }
 }

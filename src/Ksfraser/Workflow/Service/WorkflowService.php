@@ -9,24 +9,18 @@ use Ksfraser\Workflow\Entity\WorkflowDefinition;
 use Ksfraser\Workflow\Entity\WorkflowLeg;
 use Ksfraser\Workflow\Entity\WorkflowLegAction;
 use Ksfraser\Workflow\Entity\WorkflowTrigger;
-use Ksfraser\Workflow\Events\WorkflowActionExecutedEvent;
-use Ksfraser\Workflow\Events\WorkflowLegTransitionedEvent;
-use Ksfraser\Workflow\Events\WorkflowModuleHookNames;
-use Ksfraser\Workflow\Events\WorkflowTriggeredEvent;
 
 /**
  * WorkflowService — evaluates triggers and state-machine legs, executes
- * ordered actions per leg, and dispatches module hooks.
+ * ordered actions per leg, and returns results.
  *
- * Two entry points:
- *   - evaluateTriggers()   — field-condition triggers (existing behavior)
- *   - evaluateLegs()       — state-transition legs (new: from → to + actions)
+ * This package is framework-agnostic. It does not call FA's hook_invoke_all()
+ * or any framework-specific dispatcher. Consuming frameworks (e.g.
+ * ksf_FA_Workflow) wrap this service and dispatch module hooks such as
+ * before_<entityType>_<action> / after_<entityType>_<action> from the
+ * returned action results.
  *
- * Both dispatch via hook_invoke_all() so modules can react via
- * before_<entityType>_<action> / after_<entityType>_<action> hooks
- * without knowing about the workflow library.
- *
- * PHP 8.1 compatible.
+ * PHP 7.3 compatible.
  *
  * @package Ksfraser\Workflow\Service
  * @since   2.0.0
@@ -34,82 +28,57 @@ use Ksfraser\Workflow\Events\WorkflowTriggeredEvent;
 class WorkflowService
 {
     /** @var WorkflowTrigger[] */
-    private array $triggers = [];
-    /** @var WorkflowLeg[] */
-    private array $legs = [];
-    /** @var WorkflowLegAction[] */
-    private array $legActions = [];
-    private bool $dbAvailable = false;
+    private $triggers = array();
 
-    /** @var callable|null fn(string $hookName, array &$data): mixed|null */
-    private mixed $hookDispatcher = null;
+    /** @var WorkflowLeg[] */
+    private $legs = array();
+
+    /** @var WorkflowLegAction[] */
+    private $legActions = array();
+
+    /** @var bool */
+    private $dbAvailable = false;
 
     public function __construct()
     {
         $this->dbAvailable = function_exists('db_query') && function_exists('db_escape');
     }
 
-    /**
-     * Inject a hook dispatcher. When set, the service calls
-     * $dispatcher(string $hookName, array &$data) for module hooks.
-     *
-     * @param callable $dispatcher
-     */
-    public function setHookDispatcher(?callable $dispatcher): void
-    {
-        $this->hookDispatcher = $dispatcher;
-    }
-
-    /**
-     * Dispatch a module hook if a dispatcher is registered.
-     *
-     * @param string $hookName
-     * @param array $data
-     * @return mixed|null
-     */
-    private function dispatchHook(string $hookName, array &$data): mixed
-    {
-        if ($this->hookDispatcher !== null) {
-            return ($this->hookDispatcher)($hookName, $data);
-        }
-        return null;
-    }
-
     /** @param WorkflowTrigger $trigger */
-    public function addTrigger(WorkflowTrigger $trigger): void
+    public function addTrigger(WorkflowTrigger $trigger)
     {
         $this->triggers[] = $trigger;
     }
 
     /** @param WorkflowLeg $leg */
-    public function addLeg(WorkflowLeg $leg): void
+    public function addLeg(WorkflowLeg $leg)
     {
         $this->legs[] = $leg;
     }
 
     /** @param WorkflowLegAction $action */
-    public function addLegAction(WorkflowLegAction $action): void
+    public function addLegAction(WorkflowLegAction $action)
     {
         $this->legActions[] = $action;
     }
 
     /** @param WorkflowAction $action */
-    public function addAction(WorkflowAction $action): void
+    public function addAction(WorkflowAction $action)
     {
         $this->legActions[] = $action;
     }
 
     /**
-     * Evaluate field-condition triggers (existing behavior).
+     * Evaluate field-condition triggers.
      *
      * @param string $entityType
      * @param array $entity
      * @param array|null $oldEntity
      * @return WorkflowTrigger[]
      */
-    public function evaluateTriggers(string $entityType, array $entity, ?array $oldEntity = null): array
+    public function evaluateTriggers($entityType, array $entity, array $oldEntity = null)
     {
-        $matchingTriggers = [];
+        $matchingTriggers = array();
 
         foreach ($this->triggers as $trigger) {
             if ($trigger->entityType !== $entityType) {
@@ -121,20 +90,27 @@ class WorkflowService
             }
         }
 
-        usort($matchingTriggers, fn($a, $b) => ($b->priority ?? 0) <=> ($a->priority ?? 0));
+        usort($matchingTriggers, function ($a, $b) {
+            $pa = isset($a->priority) ? (int) $a->priority : 0;
+            $pb = isset($b->priority) ? (int) $b->priority : 0;
+            if ($pa === $pb) {
+                return 0;
+            }
+            return $pa < $pb ? 1 : -1;
+        });
 
         return $matchingTriggers;
     }
 
     /**
-     * Execute all actions for a trigger (existing behavior).
+     * Execute all actions for a trigger.
      *
      * @param int $triggerId
      * @param array &$entity
      * @param array|null $context
      * @return bool
      */
-    public function executeWorkflow(int $triggerId, array &$entity, ?array $context = null): bool
+    public function executeWorkflow($triggerId, array &$entity, array $context = null)
     {
         $actions = $this->getActionsForTrigger($triggerId);
 
@@ -150,34 +126,27 @@ class WorkflowService
     }
 
     /**
-     * Run trigger-based workflows (existing behavior).
+     * Run trigger-based workflows and return a result summary.
      *
-     * @return array
+     * @return array ['triggers_fired'=>int[], 'actions_executed'=>int, 'errors'=>string[]]
      */
-    public function runWorkflows(string $entityType, array $entity, ?array $oldEntity = null, ?array $context = null): array
+    public function runWorkflows($entityType, array $entity, array $oldEntity = null, array $context = null)
     {
-        $results = [
-            'triggers_fired' => [],
+        $results = array(
+            'triggers_fired'   => array(),
             'actions_executed' => 0,
-            'errors' => [],
-        ];
+            'errors'           => array(),
+        );
 
         $matchingTriggers = $this->evaluateTriggers($entityType, $entity, $oldEntity);
 
         foreach ($matchingTriggers as $trigger) {
             $results['triggers_fired'][] = $trigger->id;
 
-            $payload = [
-                'trigger_id' => $trigger->id,
-                'entity_type' => $entityType,
-                'entity_id' => $entity['id'] ?? 0,
-            ];
-            $this->dispatchHook('workflow.triggered', $payload);
-
             if ($this->executeWorkflow($trigger->id, $entity, $context)) {
                 $results['actions_executed']++;
             } else {
-                $results['errors'][] = "Trigger {$trigger->id} failed";
+                $results['errors'][] = 'Trigger ' . $trigger->id . ' failed';
             }
         }
 
@@ -190,17 +159,15 @@ class WorkflowService
      * Returns all active legs whose from_state matches and whose condition
      * evaluates to true against the entity/old_entity.
      *
-     * Legs are sorted by id (insertion order); callers can re-sort if needed.
-     *
      * @param WorkflowDefinition $definition
      * @param string $fromState
      * @param array $entity
      * @param array|null $oldEntity
      * @return WorkflowLeg[]
      */
-    public function evaluateLegs(WorkflowDefinition $definition, string $fromState, array $entity, ?array $oldEntity = null): array
+    public function evaluateLegs(WorkflowDefinition $definition, $fromState, array $entity, array $oldEntity = null)
     {
-        $matchingLegs = [];
+        $matchingLegs = array();
 
         foreach ($this->legs as $leg) {
             if ($leg->definitionId !== $definition->id) {
@@ -219,7 +186,14 @@ class WorkflowService
             $matchingLegs[] = $leg;
         }
 
-        usort($matchingLegs, fn($a, $b) => ($a->id ?? 0) <=> ($b->id ?? 0));
+        usort($matchingLegs, function ($a, $b) {
+            $pa = isset($a->id) ? (int) $a->id : 0;
+            $pb = isset($b->id) ? (int) $b->id : 0;
+            if ($pa === $pb) {
+                return 0;
+            }
+            return $pa < $pb ? -1 : 1;
+        });
 
         return $matchingLegs;
     }
@@ -230,16 +204,28 @@ class WorkflowService
      * @param int $legId
      * @return WorkflowLegAction[]
      */
-    public function getActionsForLeg(int $legId): array
+    public function getActionsForLeg($legId)
     {
-        $actions = array_filter($this->legActions, fn($a) => $a->legId === $legId && $a->isActive);
-        usort($actions, fn($a, $b) => ($a->sortOrder ?? 0) <=> ($b->sortOrder ?? 0));
+        $actions = array_filter($this->legActions, function ($a) use ($legId) {
+            return $a->legId === $legId && $a->isActive;
+        });
+        usort($actions, function ($a, $b) {
+            $sa = isset($a->sortOrder) ? (int) $a->sortOrder : 0;
+            $sb = isset($b->sortOrder) ? (int) $b->sortOrder : 0;
+            if ($sa === $sb) {
+                return 0;
+            }
+            return $sa < $sb ? -1 : 1;
+        });
         return array_values($actions);
     }
 
     /**
-     * Traverse a leg: execute all its actions in sort_order, then dispatch
-     * the leg_transitioned event and module hooks.
+     * Traverse a leg: execute all its actions in sort_order and return results.
+     *
+     * No framework-specific hooks are dispatched here. The caller is
+     * responsible for emitting framework events (e.g. FA's
+     * hook_invoke_all('before_<entity>_<action>', ...)).
      *
      * @param WorkflowLeg $leg
      * @param WorkflowDefinition $definition
@@ -250,112 +236,63 @@ class WorkflowService
      * @param array $entity
      * @param array|null $oldEntity
      * @param array|null $context
-     * @return array ['leg_id'=>int, 'from'=>string, 'to'=>string, 'actions_executed'=>int, 'errors'=>array]
+     * @return array ['leg_id'=>int, 'from'=>string, 'to'=>string,
+     *   'actions_executed'=>int, 'errors'=>string[], 'action_results'=>array]
      */
     public function traverseLeg(
         WorkflowLeg $leg,
         WorkflowDefinition $definition,
-        string $fromState,
-        string $toState,
-        string $entityType,
-        int $entityId,
+        $fromState,
+        $toState,
+        $entityType,
+        $entityId,
         array $entity,
-        ?array $oldEntity = null,
-        ?array $context = null
-    ): array {
-        $result = [
-            'leg_id' => $leg->id,
-            'from' => $fromState,
-            'to' => $toState,
+        array $oldEntity = null,
+        array $context = null
+    ) {
+        $result = array(
+            'leg_id'         => $leg->id,
+            'from'           => $fromState,
+            'to'             => $toState,
             'actions_executed' => 0,
-            'errors' => [],
-        ];
+            'errors'         => array(),
+            'action_results' => array(),
+        );
 
-        $actions = $this->getActionsForLeg($leg->id ?? 0);
+        $actions = $this->getActionsForLeg($leg->id);
 
         foreach ($actions as $action) {
-            $actionName = $action->name ?? $action->actionType ?? 'unknown';
-
-            // before_<entityType>_<action> module hook
-            $beforeHook = WorkflowModuleHookNames::before($entityType, $actionName);
-            $beforePayload = [
-                'hook' => $beforeHook,
-                'entity_type' => $entityType,
-                'entity_id' => $entityId,
-                'leg_id' => $leg->id,
-                'action' => $actionName,
-                'action_type' => $action->actionType,
-                'action_config' => $action->actionConfig,
-                'context' => $context ?? [],
-            ];
-            $this->dispatchHook($beforeHook, $beforePayload);
+            $actionName = isset($action->name) ? $action->name : ($action->actionType ?? 'unknown');
 
             // Execute the action
             $executed = false;
             try {
                 if ($action instanceof WorkflowLegAction) {
                     $tmpAction = new WorkflowAction();
-                    $tmpAction->id = $action->id;
-                    $tmpAction->name = $action->name;
+                    $tmpAction->id        = $action->id;
+                    $tmpAction->name      = $action->name;
                     $tmpAction->actionType = $action->actionType;
                     $tmpAction->actionConfig = $action->actionConfig;
-                    $tmpAction->order = $action->sortOrder;
-                    $tmpAction->isActive = $action->isActive;
-                    $executed = $tmpAction->execute($entity, $context ?? []);
+                    $tmpAction->order     = $action->sortOrder;
+                    $tmpAction->isActive  = $action->isActive;
+                    $executed = $tmpAction->execute($entity, $context ?? array());
                 } elseif ($action instanceof WorkflowAction) {
-                    $executed = $action->execute($entity, $context ?? []);
+                    $executed = $action->execute($entity, $context ?? array());
                 }
             } catch (\Throwable $e) {
-                $result['errors'][] = "Action {$actionName} ({$action->actionType}) threw: " . $e->getMessage();
+                $result['errors'][] = 'Action ' . $actionName . ' (' . $action->actionType . ') threw: ' . $e->getMessage();
                 $executed = false;
             }
 
             $result['actions_executed'] += (int) $executed;
 
-            // after_<entityType>_<action> module hook
-            $afterHook = WorkflowModuleHookNames::after($entityType, $actionName);
-            $afterPayload = [
-                'hook' => $afterHook,
-                'entity_type' => $entityType,
-                'entity_id' => $entityId,
-                'leg_id' => $leg->id,
-                'action' => $actionName,
-                'action_type' => $action->actionType,
-                'action_config' => $action->actionConfig,
-                'executed' => $executed,
-                'context' => $context ?? [],
-            ];
-            $this->dispatchHook($afterHook, $afterPayload);
-
-            $result['actionResults'][] = [
-                'action_id' => $action->id,
+            $result['action_results'][] = array(
+                'action_id'   => $action->id,
                 'action_name' => $actionName,
                 'action_type' => $action->actionType,
-                'executed' => $executed,
-            ];
+                'executed'    => $executed,
+            );
         }
-
-        // Dispatch the leg_transitioned event
-        $event = new WorkflowLegTransitionedEvent(
-            $leg->id ?? 0,
-            $definition->name ?? 'unknown',
-            $fromState,
-            $toState,
-            $entityType,
-            $entityId,
-            $result['actionResults']
-        );
-        $eventPayload = [
-            'event' => $event,
-            'leg_id' => $event->getLegId(),
-            'definition_name' => $event->getDefinitionName(),
-            'from_state' => $event->getFromState(),
-            'to_state' => $event->getToState(),
-            'entity_type' => $event->getEntityType(),
-            'entity_id' => $event->getEntityId(),
-            'action_results' => $event->getActionResults(),
-        ];
-        $this->dispatchHook('workflow.leg_transitioned', $eventPayload);
 
         return $result;
     }
@@ -366,46 +303,50 @@ class WorkflowService
      * @param int $triggerId
      * @return WorkflowAction[]
      */
-    private function getActionsForTrigger(int $triggerId): array
+    private function getActionsForTrigger($triggerId)
     {
-        return array_values(array_filter($this->legActions, fn($a) => $a->legId === $triggerId && $a->isActive));
+        return array_values(array_filter($this->legActions, function ($a) use ($triggerId) {
+            return $a->legId === $triggerId && $a->isActive;
+        }));
     }
 
     /**
-     * Create a workflow from config (existing behavior).
+     * Create a workflow definition from config (existing behavior).
      *
      * @param string $name
      * @param string $entityType
      * @param array $config
      * @return WorkflowDefinition
      */
-    public function createWorkflowFromConfig(string $name, string $entityType, array $config): WorkflowDefinition
+    public function createWorkflowFromConfig($name, $entityType, array $config)
     {
         $workflow = new WorkflowDefinition();
-        $workflow->name = $name;
-        $workflow->entityType = $entityType;
-        $workflow->states = $config['states'] ?? [];
-        $workflow->initialState = $config['initial_state'] ?? $config['states'][0] ?? null;
-        $workflow->isActive = true;
+        $workflow->name         = $name;
+        $workflow->entityType   = $entityType;
+        $workflow->states       = isset($config['states']) ? (array) $config['states'] : array();
+        $workflow->initialState = isset($config['initial_state'])
+            ? $config['initial_state']
+            : (isset($config['states'][0]) ? $config['states'][0] : null);
+        $workflow->isActive     = true;
 
-        foreach ($config['legs'] ?? [] as $legData) {
+        foreach ($config['legs'] ?? array() as $legData) {
             $leg = new WorkflowLeg();
             $leg->definitionId = $workflow->id;
-            $leg->fromState = $legData['from_state'] ?? '';
-            $leg->toState = $legData['to_state'] ?? '';
-            $leg->condition = $legData['condition'] ?? null;
-            $leg->isActive = $legData['is_active'] ?? true;
+            $leg->fromState    = isset($legData['from_state']) ? $legData['from_state'] : '';
+            $leg->toState      = isset($legData['to_state']) ? $legData['to_state'] : '';
+            $leg->condition    = isset($legData['condition']) ? $legData['condition'] : null;
+            $leg->isActive     = isset($legData['is_active']) ? (bool) $legData['is_active'] : true;
 
             $workflow->legs[] = $leg;
 
-            foreach ($legData['actions'] ?? [] as $actionData) {
+            foreach ($legData['actions'] ?? array() as $actionData) {
                 $action = new WorkflowLegAction();
-                $action->legId = $leg->id;
-                $action->name = $actionData['name'] ?? '';
-                $action->actionType = $actionData['type'] ?? 'update_field';
-                $action->actionConfig = $actionData['config'] ?? [];
-                $action->sortOrder = $actionData['sort_order'] ?? 0;
-                $action->isActive = true;
+                $action->legId       = $leg->id;
+                $action->name        = isset($actionData['name']) ? $actionData['name'] : '';
+                $action->actionType  = isset($actionData['type']) ? $actionData['type'] : 'update_field';
+                $action->actionConfig = isset($actionData['config']) ? $actionData['config'] : array();
+                $action->sortOrder   = isset($actionData['sort_order']) ? (int) $actionData['sort_order'] : 0;
+                $action->isActive    = true;
 
                 $workflow->actions[] = $action;
             }

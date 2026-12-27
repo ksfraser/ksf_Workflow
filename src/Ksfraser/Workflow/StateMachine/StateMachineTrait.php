@@ -14,8 +14,10 @@ namespace Ksfraser\Workflow\StateMachine;
  */
 trait StateMachineTrait
 {
-    private array $transitionHistory = [];
-    private ?string $lastError = null;
+    /** @var array */
+    private $transitionHistory = [];
+    /** @var string|null */
+    private $lastError = null;
 
     public function canTransition(string $fromStatus, string $toStatus): bool
     {
